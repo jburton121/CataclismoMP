@@ -1,0 +1,34 @@
+# Cataclismo MP
+
+This repository contains the co-op prototype for Windows Steam build `26567702`. It pairs two Steam clients, loads a new stock Skirmish on both, and compares their terrain. The host runs the simulation and sends the guest stockpile totals, units, player structures, positions, health, removals, and the match outcome. The guest can issue a move for one shared player unit at a time. Standard single placements, drag building, and placement from blueprints use the host's build catalog, placement checks, and shared stockpile.
+
+## Try the Skirmish prototype
+
+1. Install the same plugin binary on both clients and set `EnableSteamLobby = true` in `BepInEx/config/cataclismomp.prototype.cfg`. Restart both games.
+2. In the host's main menu, choose **Host Co-op**, then **Invite a Steam friend**. Leave the guest at the main menu to accept. Both clients should show **Peer handshake verified**.
+3. On the host, open **Skirmish** and choose **Start New Game** on a stock map. The guest loads the same scenario and difficulty. Wait for **Shared Skirmish ready** and the bowman count in the guest window.
+4. On the guest, select shared player units and right-click walkable ground. For construction, rotate and place one available piece on a valid tile. Compare the placement and the cost on both screens. The guest's stock pause border and **Game Paused** banner follow the host.
+
+Use a fresh Skirmish for this test. The expanded build catalog is awaiting a player-run check. For regular single-player, leave the prototype settings off.
+
+## Build and install
+
+Install [BepInEx 6 for Unity IL2CPP Windows x64](https://docs.bepinex.dev/master/articles/user_guide/installation/unity_il2cpp.html) and launch Cataclismo once to generate `BepInEx/interop`. The project references those local assemblies. Build with a .NET SDK that supports C# 12.
+
+```powershell
+dotnet build -c Release
+```
+
+Pass `-p:GameDir="D:\SteamLibrary\steamapps\common\Cataclismo"` if your Steam library uses a different path. With Cataclismo closed, copy `bin/Release/net6.0/CataclismoMP.dll` into the game's `BepInEx/plugins` directory. Launch through Steam. Open `BepInEx/LogOutput.log` and look for the `Cataclismo MP` fingerprint.
+
+## Local diagnostics
+
+In `BepInEx/config/cataclismomp.prototype.cfg`, set `TraceGameplay = true` to record level readiness, player entity IDs, moves, and placement results with resource totals. Set `EnableLocalOrders = true` to enable the development order reader. Both flags default to `false` and take effect on restart.
+
+For a performance retest, set `TracePerformance = true` on both clients and leave `TraceGameplay = false`. During co-op, each client logs frame-time percentiles, living horrors, host game-time advance, and snapshot cadence every five seconds. This flag defaults to `false` and takes effect on restart.
+
+Start a fresh Skirmish and use the log to find an archer's ID and a ground position from an ordinary move. Write `requestNumber entityId x y z` to `BepInEx/config/CataclismoMP.move`, using spaces and decimal points. Use a higher positive request number for each order. The log reports dispatch or rejection. Use a disposable match for this test.
+
+With an ordinary build preview selected on the host, write `requestNumber x y z rotation` to `BepInEx/config/CataclismoMP.build`. Coordinates must be whole voxel positions and rotation must be `right`, `down`, `left`, or `up`. The order builds a plain 1×1×1 Stone Brick using the normal construction checks. Move and build requests have separate sequence numbers.
+
+The [implementation plan](docs/implementation-plan.md) describes the manual test workflow and next check. The [investigation notes](docs/investigation.md) hold the evidence and test history.
