@@ -98,7 +98,7 @@ internal static partial class SkirmishOrders
         Patch(typeof(SkillLogic), nameof(SkillLogic.RefreshCurrentSkillLevel),
             [], typeof(void), nameof(RememberCheatBranch), after: nameof(RestoreCheatRank));
         Patch(typeof(GameplayInputController), nameof(GameplayInputController.Update),
-            [], typeof(void), nameof(AllowGameplayInputDuringCheats));
+            [], typeof(void), nameof(AllowGameplayInputOutsideCoopHud));
         Patch(typeof(GloryLevelController), nameof(GloryLevelController.TryBuyNextGloryResearch),
             [], typeof(bool), nameof(CaptureProsperityPurchase));
         Patch(typeof(TechnologyManager), nameof(TechnologyManager.ApplyTechnology),
@@ -302,6 +302,7 @@ internal static partial class SkirmishOrders
         if (guest || match == null)
             return;
         HostMatchEnded = true;
+        connection.ExpectGuestDiagnostics(match);
         connection.ListLiveSkirmish(false);
         SkirmishObjective.Publish(connection, match, force: true);
         controlsReady = false;
@@ -435,6 +436,7 @@ internal static partial class SkirmishOrders
                 controlsReady = false;
                 connection.SetStatus(parts[3] == "defeat" ? "Host lost the Skirmish." : "Host won the Skirmish.");
                 connection.Send($"match outcome-ok {match} {parts[3]}");
+                connection.FinishGuestDiagnostics(match);
             }
             else
                 SkirmishWorld.Receive(parts);

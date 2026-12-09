@@ -122,14 +122,16 @@ internal static partial class SkirmishOrders
         }
     }
 
-    private static bool AllowGameplayInputDuringCheats()
+    private static bool AllowGameplayInputOutsideCoopHud()
     {
-        if (!CanUseHostCheats)
+        var cheats = CanUseHostCheats;
+        var diagnostics = connection is { CanOfferGuestDiagnostics: true };
+        if (!cheats && !diagnostics)
             return true;
         var position = Input.mousePosition;
         var pointer = new Vector2(position.x, Screen.height - position.y);
         return !new Rect(24, 128, 475, 118).Contains(pointer)
-            && (!cheatsOpen || (cheatAmountControl == 0 && !CheatRect.Contains(pointer)));
+            && (!cheats || !cheatsOpen || (cheatAmountControl == 0 && !CheatRect.Contains(pointer)));
     }
 
     private static void TickHostCheats()

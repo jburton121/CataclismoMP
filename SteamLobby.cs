@@ -11,7 +11,7 @@ using UnityEngine.SceneManagement;
 
 namespace CataclismoMP;
 
-public sealed class SteamLobby : MonoBehaviour
+public sealed partial class SteamLobby : MonoBehaviour
 {
     private const string CompatibilityKey = "cataclismomp-build";
     private const string LiveSkirmishKey = "cataclismomp-live-skirmish";
@@ -90,6 +90,7 @@ public sealed class SteamLobby : MonoBehaviour
                 GUILayout.Label(wave);
             if (status.Length > 0)
                 GUILayout.Label(status);
+            DrawGuestDiagnostics();
             if (showVisualTest && GUILayout.Button(HorrorVisuals.CorrectGuest ? "Use stock horror visuals (baseline)" : "Enable horror visual correction"))
                 HorrorVisuals.ToggleCorrection();
             if (showCheats && GUILayout.Button("Host cheats"))
@@ -130,6 +131,7 @@ public sealed class SteamLobby : MonoBehaviour
                     Send("rejoin-request");
                 }
                 SkirmishSync.Update();
+                ReceiveGuestDiagnostics();
             }
             else if (compatible)
                 DrainPeer();
@@ -398,12 +400,14 @@ public sealed class SteamLobby : MonoBehaviour
             var flags = channel switch
             {
                 MotionChannel => Constants.k_nSteamNetworkingSend_UnreliableNoDelay,
-                FogChannel => Constants.k_nSteamNetworkingSend_ReliableNoNagle,
+                FogChannel or DiagnosticsChannel => Constants.k_nSteamNetworkingSend_ReliableNoNagle,
                 _ => Constants.k_nSteamNetworkingSend_Reliable
             };
-            var result = SteamNetworkingMessages.SendMessageToUser(ref identity, pinned.AddrOfPinnedObject(), (uint)length,
-                flags | Constants.k_nSteamNetworkingSend_AutoRestartBrokenSession, channel);
-            if (channel != MotionChannel && result != EResult.k_EResultOK && Time.realtimeSinceStartup >= nextSendWarning)
+            if (channel != DiagnosticsChannel)
+                flags |= Constants.k_nSteamNetworkingSend_AutoRestartBrokenSession;
+            var result = SteamNetworkingMessages.SendMessageToUser(ref identity, pinned.AddrOfPinnedObject(), (uint)length, flags, channel);
+            if (channel is not (MotionChannel or DiagnosticsChannel)
+                && result != EResult.k_EResultOK && Time.realtimeSinceStartup >= nextSendWarning)
             {
                 nextSendWarning = Time.realtimeSinceStartup + 3f;
                 if (channel == FogChannel)
@@ -421,6 +425,9 @@ public sealed class SteamLobby : MonoBehaviour
 
     private void ClosePeer()
     {
+        CancelGuestDiagnostics();
+        expectedDiagnosticMatch = null;
+        finishedDiagnosticMatch = null;
         if (peer.m_SteamID != 0)
         {
             var identity = new SteamNetworkingIdentity();
@@ -449,6 +456,7 @@ public sealed class SteamLobby : MonoBehaviour
 
     private void OnDestroy()
     {
+        CancelGuestDiagnostics();
         if (log != null && SteamManager.Initialized)
             Leave();
         invite?.Dispose();

@@ -15,7 +15,7 @@ Use a fresh Skirmish for this test. The expanded build catalog is awaiting a pla
 
 ### Windows installer
 
-Download `CataclismoMP-Setup.exe` from the [v0.1.0 release](https://github.com/jburton121/CataclismoMP/releases/tag/v0.1.0) and run it with Cataclismo closed. Setup finds the Steam installation, checks build `26567702`, and enables co-op. If Steam detection fails, select the folder containing `Cataclismo.exe`. On a fresh installation, setup downloads the tested BepInEx 6 IL2CPP Windows x64 build 793. Windows may ask for administrator permission if the game is in a protected folder.
+Download `CataclismoMP-Setup.exe` from the [v0.1.1 release](https://github.com/jburton121/CataclismoMP/releases/tag/v0.1.1) and run it with Cataclismo closed. Both players need this protocol 39 release. Setup finds the Steam installation, checks build `26567702`, and enables co-op. If Steam detection fails, select the folder containing `Cataclismo.exe`. On a fresh installation, setup downloads the tested BepInEx 6 IL2CPP Windows x64 build 793. Windows may ask for administrator permission if the game is in a protected folder.
 
 ### Build from source
 
@@ -30,6 +30,10 @@ Pass `-p:GameDir="D:\SteamLibrary\steamapps\common\Cataclismo"` if your Steam li
 Run `./installer/Build-Installer.ps1` from PowerShell on Windows to build `bin/installer/CataclismoMP-Setup.exe`. The script uses the same local game references. Pass `-GameDir` for a custom Steam library or `-Dotnet` for a specific SDK executable.
 
 ## Local diagnostics
+
+On protocol 39, the guest can click **Share guest logs at match end** in the co-op HUD. This collects new co-op activity and Unity or IL2CPP warnings and errors for the current match. **Stop sharing guest logs** discards the buffer. After victory, defeat, or the host returning to the menu, the host can search `BepInEx/LogOutput.log` for `Co-op guest post-match diagnostics`. Keep both clients connected until the report arrives. A crash or disconnect can prevent delivery.
+
+The buffer keeps up to 24 activity lines and 16 warning or error lines. It sends one report of at most 16 KiB when the match ends, with no diagnostic network traffic during play. It collects the first line of new messages after opt-in and omits local log files and stack dumps.
 
 In `BepInEx/config/cataclismomp.prototype.cfg`, set `TraceGameplay = true` to record level readiness, player entity IDs, moves, and placement results with resource totals. Set `EnableLocalOrders = true` to enable the development order reader. Both flags default to `false` and take effect on restart.
 

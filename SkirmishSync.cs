@@ -36,6 +36,7 @@ internal static partial class SkirmishSync
 
     internal static bool IsGuestMatch => guest;
     internal static bool IsGuestPlaying => guest && level != null;
+    internal static string GuestDiagnosticsMatch => IsGuestPlaying && !guestDetached ? match : null;
     internal static bool ShowGuestPause => IsGuestPlaying && connection is { HasCompatiblePeer: true }
         && !hostUpdatesStalled && hostPaused == true;
     internal static bool IsActive => match != null;
@@ -177,6 +178,8 @@ internal static partial class SkirmishSync
                 hostPaused = parts[3] == "paused";
                 log.LogInfo($"Co-op guest sees host clock {parts[3]}.");
             }
+            else if (guest && parts[1] == "diagnostics-end" && parts.Length == 3 && !guestDetached)
+                connection.FinishGuestDiagnostics(match);
             else if (guest && parts[1] == "wave-hud")
                 SkirmishWaveHud.Receive(parts);
             else if (guest && parts[1] == "objectives")
@@ -402,12 +405,18 @@ internal static partial class SkirmishSync
         {
             if (guest && connection.HasCompatiblePeer)
                 connection.Send($"match depart {match}");
+            else if (!guest && connection.HasCompatiblePeer && SkirmishOrders.HasHostSession)
+            {
+                connection.ExpectGuestDiagnostics(match);
+                connection.Send($"match diagnostics-end {match}");
+            }
             ClearMatch();
         }
     }
 
     private static void ClearMatch()
     {
+        connection.CancelGuestDiagnostics();
         if (match != null && !guest)
             connection.ListLiveSkirmish(false);
         if (restoreBackgroundSetting)
