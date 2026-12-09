@@ -9,6 +9,9 @@
     <InteropDir>$(GameDir)\BepInEx\interop</InteropDir>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="installer/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Reference Include="BepInEx.Core" HintPath="$(LoaderDir)\BepInEx.Core.dll" Private="false" />
     <Reference Include="BepInEx.Unity.IL2CPP" HintPath="$(LoaderDir)\BepInEx.Unity.IL2CPP.dll" Private="false" />
     <Reference Include="0Harmony" HintPath="$(LoaderDir)\0Harmony.dll" Private="false" />

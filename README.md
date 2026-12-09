@@ -13,6 +13,12 @@ Use a fresh Skirmish for this test. The expanded build catalog is awaiting a pla
 
 ## Build and install
 
+### Windows installer
+
+Download `CataclismoMP-Setup.exe` from the [v0.1.0 release](https://github.com/jburton121/CataclismoMP/releases/tag/v0.1.0) and run it with Cataclismo closed. Setup finds the Steam installation, checks build `26567702`, and enables co-op. If Steam detection fails, select the folder containing `Cataclismo.exe`. On a fresh installation, setup downloads the tested BepInEx 6 IL2CPP Windows x64 build 793. Windows may ask for administrator permission if the game is in a protected folder.
+
+### Build from source
+
 Install [BepInEx 6 for Unity IL2CPP Windows x64](https://docs.bepinex.dev/master/articles/user_guide/installation/unity_il2cpp.html) and launch Cataclismo once to generate `BepInEx/interop`. The project references those local assemblies. Build with a .NET SDK that supports C# 12.
 
 ```powershell
@@ -20,6 +26,8 @@ dotnet build -c Release
 ```
 
 Pass `-p:GameDir="D:\SteamLibrary\steamapps\common\Cataclismo"` if your Steam library uses a different path. With Cataclismo closed, copy `bin/Release/net6.0/CataclismoMP.dll` into the game's `BepInEx/plugins` directory. Launch through Steam. Open `BepInEx/LogOutput.log` and look for the `Cataclismo MP` fingerprint.
+
+Run `./installer/Build-Installer.ps1` from PowerShell on Windows to build `bin/installer/CataclismoMP-Setup.exe`. The script uses the same local game references. Pass `-GameDir` for a custom Steam library or `-Dotnet` for a specific SDK executable.
 
 ## Local diagnostics
 
