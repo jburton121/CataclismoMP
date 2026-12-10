@@ -28,6 +28,8 @@ internal static class SkirmishObjective
     private static int sentRevision, receivedRevision, chunkRevision, chunkCount, hudDepth;
     private static double nextSample, nextRefresh;
     private static bool guestViewReady, panelDirty, warned;
+    internal static int SentRevision => sentRevision;
+    internal static int AppliedRevision { get; private set; }
     private static readonly Dictionary<IntPtr, string> hostWaveLabels = new();
     private static readonly Dictionary<IntPtr, Projection> guestView = new();
     private static readonly Dictionary<(Identity Id, string Guid), QuestController> displayQuests = new();
@@ -225,6 +227,7 @@ internal static class SkirmishObjective
             {
                 Project(incoming);
                 incoming = null;
+                AppliedRevision = receivedRevision;
                 panelDirty = true;
             }
             var refreshed = false;
@@ -384,6 +387,7 @@ internal static class SkirmishObjective
         published = incoming = null;
         chunks = null;
         sentRevision = receivedRevision = chunkRevision = chunkCount = hudDepth = 0;
+        AppliedRevision = 0;
         nextSample = nextRefresh = 0d;
         guestViewReady = panelDirty = warned = false;
         hostWaveLabels.Clear();

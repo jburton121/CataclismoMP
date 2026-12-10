@@ -99,6 +99,12 @@ internal static partial class SkirmishOrders
             [], typeof(void), nameof(RememberCheatBranch), after: nameof(RestoreCheatRank));
         Patch(typeof(GameplayInputController), nameof(GameplayInputController.Update),
             [], typeof(void), nameof(AllowGameplayInputOutsideCoopHud));
+        Patch(typeof(PieceRobustness), nameof(PieceRobustness.PerformPieceRobustnessUpdate),
+            [], typeof(void), nameof(AllowLocalWallState));
+        Patch(typeof(PieceRobustness), nameof(PieceRobustness.ApplyRobustnessHealthModification),
+            [], typeof(void), nameof(AllowLocalWallState));
+        Patch(typeof(PieceRobustness), nameof(PieceRobustness.GetCurrentBuiltRobustnessStep),
+            [], typeof(short), nameof(UseHostWallStep));
         Patch(typeof(GloryLevelController), nameof(GloryLevelController.TryBuyNextGloryResearch),
             [], typeof(bool), nameof(CaptureProsperityPurchase));
         Patch(typeof(TechnologyManager), nameof(TechnologyManager.ApplyTechnology),
@@ -644,17 +650,17 @@ internal static partial class SkirmishOrders
         if (guest)
             ApplyPendingGuestResearch();
         TickHostCheats();
+        if (!guest && connection.HasCompatiblePeer && pendingOutcome != null && Time.realtimeSinceStartup >= nextOutcomeSend)
+        {
+            nextOutcomeSend = Time.realtimeSinceStartup + 1f;
+            connection.Send($"match outcome {match} {pendingOutcome}");
+        }
         if (guest || !SkirmishSync.HostCanPublish || SkirmishSync.HostResynchronizing)
             return;
         for (var i = 0; i < BuildsPerTick && !GameHooks.BuildInProgress && pendingBuilds.TryDequeue(out var pending); ++i)
             ExecuteBuild(pending.Id, pending.Type, pending.Position, pending.Rotation, pending.Improved);
         SyncHostWorld();
         SyncRebuildSites();
-        if (pendingOutcome != null && Time.realtimeSinceStartup >= nextOutcomeSend)
-        {
-            nextOutcomeSend = Time.realtimeSinceStartup + 1f;
-            connection.Send($"match outcome {match} {pendingOutcome}");
-        }
     }
 
     private static void SyncHostWorld()
@@ -689,13 +695,18 @@ internal static partial class SkirmishOrders
     private static void ApplyStockpile(string[] parts)
     {
         if (GameHooks.Economy is not { } economy)
+        {
+            SkirmishSync.FailSnapshotRow("the guest economy is unavailable");
             return;
+        }
+        var matched = 0;
         foreach (var type in economy.GetAllAvailableConsumableResourceTypes())
         {
             for (var i = 3; i < parts.Length; i += 2)
             {
                 if (parts[i] != type.name || !Scalar(parts[i + 1], out var amount) || amount < 0f)
                     continue;
+                matched++;
                 var before = economy.GetResourceAvailableAmount(type);
                 if (before != amount)
                 {
@@ -703,13 +714,18 @@ internal static partial class SkirmishOrders
                     GameHooks.HostResourceUpdated();
                     var actual = economy.GetResourceAvailableAmount(type);
                     if (actual != amount)
+                    {
+                        SkirmishSync.FailSnapshotRow($"stockpile balance did not apply for {type.name}");
                         log.LogWarning($"Co-op stockpile {type.name}: expected {amount:R}, applied {actual:R}.");
+                    }
                     else if (type.name == "Wood" || GameHooks.TraceGameplay)
                         log.LogInfo(FormattableString.Invariant($"Co-op guest {type.name.ToLowerInvariant()} {before:R} -> {actual:R}."));
                 }
                 break;
             }
         }
+        if (matched != (parts.Length - 3) / 2)
+            SkirmishSync.FailSnapshotRow("the guest stockpile catalog differs");
     }
 
     internal static bool Integer(string text, out int value) =>

@@ -24,19 +24,25 @@ public sealed partial class SteamLobby
         if (!CanOfferGuestDiagnostics)
             return;
         var button = guestDiagnostics == null
-            ? shareDiagnosticsButton ??= new GUIContent("Share guest logs at match end",
-                "Share recent co-op activity and Unity warnings or errors with the current host at match end.")
-            : stopDiagnosticsButton ??= new GUIContent("Stop sharing guest logs", "Discard the buffered report.");
+            ? shareDiagnosticsButton ??= new GUIContent("Share guest logs after match or crash",
+                "Send recent co-op logs to this host at match end or after reconnecting from a crash.")
+            : stopDiagnosticsButton ??= new GUIContent("Stop sharing guest logs", "Discard the buffered report and crash checkpoint.");
         if (!GUILayout.Button(button))
             return;
         if (guestDiagnostics == null)
+        {
             guestDiagnostics = new GuestDiagnostics(SkirmishSync.GuestDiagnosticsMatch, log);
+            var path = CrashCheckpointPath();
+            crashCheckpoint = new GuestCrashCheckpoint(guestDiagnostics, log, path);
+        }
         else
             CancelGuestDiagnostics();
     }
 
     internal void CancelGuestDiagnostics()
     {
+        crashCheckpoint?.Dispose();
+        crashCheckpoint = null;
         guestDiagnostics?.Dispose();
         guestDiagnostics = null;
     }
@@ -49,6 +55,8 @@ public sealed partial class SteamLobby
         finishedDiagnosticMatch = match;
         var capture = guestDiagnostics;
         guestDiagnostics = null;
+        crashCheckpoint?.Dispose();
+        crashCheckpoint = null;
         if (capture == null)
             return;
         try
@@ -85,36 +93,51 @@ public sealed partial class SteamLobby
         if (!isHost || !HasCompatiblePeer || expectedDiagnosticMatch == null || diagnosticReceived
             || Time.realtimeSinceStartup >= diagnosticDeadline)
             return;
+        DrainDiagnosticsChannel(DiagnosticsChannel);
+    }
+
+    private void DrainDiagnosticsChannel(int channel)
+    {
         try
         {
-            var count = SteamNetworkingMessages.ReceiveMessagesOnChannel(DiagnosticsChannel, incoming, 4);
-            for (var i = 0; i < count; i++)
+            var count = SteamNetworkingMessages.ReceiveMessagesOnChannel(channel, incoming, 4);
+            try
             {
-                var pointer = incoming[i];
-                try
+                for (var i = 0; i < count; i++)
                 {
-                    var message = SteamNetworkingMessage_t.FromIntPtr(pointer);
-                    if (diagnosticReceived || message.m_identityPeer.GetSteamID() != peer
+                    var message = SteamNetworkingMessage_t.FromIntPtr(incoming[i]);
+                    if (message.m_identityPeer.GetSteamID() != peer
                         || (message.m_nFlags & Constants.k_nSteamNetworkingSend_Reliable) == 0
                         || message.m_cbSize is <= 0 or > GuestDiagnostics.MaxPacketBytes)
                         continue;
                     var bytes = new byte[message.m_cbSize];
                     Marshal.Copy(message.m_pData, bytes, 0, bytes.Length);
+                    if (channel == CrashDiagnosticsChannel)
+                    {
+                        AcceptCrashDiagnostics(bytes);
+                        continue;
+                    }
+                    if (diagnosticReceived)
+                        continue;
                     var report = GuestDiagnostics.Decode(expectedDiagnosticMatch, bytes);
                     if (report == null)
                         continue;
                     diagnosticReceived = true;
                     log.LogInfo($"Co-op guest post-match diagnostics\n{report}");
                 }
-                finally
-                {
-                    SteamNetworkingMessage_t.Release(pointer);
-                }
+            }
+            finally
+            {
+                for (var i = 0; i < count; i++)
+                    SteamNetworkingMessage_t.Release(incoming[i]);
             }
         }
         catch (Exception error)
         {
-            diagnosticDeadline = 0f;
+            if (channel == CrashDiagnosticsChannel)
+                crashDeadline = 0f;
+            else
+                diagnosticDeadline = 0f;
             log.LogWarning($"Co-op guest post-match diagnostics could not be read: {error.Message}");
         }
     }

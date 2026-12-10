@@ -17,9 +17,9 @@ internal static partial class SkirmishWorld
     private static int FogBand(FogOfWarEvents fog, int value) => value < 0 ? -1
         : (value < fog.minFogStrengthScaled ? 1 : 0) | (value < fog.minPartiallyVisibleFogStrengthScaled ? 2 : 0);
 
-    internal static void SendEnemyFog(double now)
+    internal static void SendEnemyFog(double now, bool force = false)
     {
-        if (guest || match == null || now < nextEnemyFog)
+        if (guest || match == null || (!force && now < nextEnemyFog))
             return;
         nextEnemyFog = now + 0.05d;
         var prefix = $"match enemy-fog {match}";

@@ -14,6 +14,8 @@ namespace CataclismoMP;
 internal static class SkirmishFog
 {
     internal static bool HasReceivedSnapshot => receivedRevision > 0;
+    internal static int SentRevision => sentRevision;
+    internal static int ReceivedRevision => receivedRevision;
 
     internal const int MaxPacketBytes = 512 * 1024;
     private const int HeaderBytes = 48;
@@ -135,7 +137,8 @@ internal static class SkirmishFog
                 return;
             }
 
-            SkirmishWorld.SendEnemyFog(now);
+            if (!SkirmishSync.HostResynchronizing)
+                SkirmishWorld.SendEnemyFog(now);
             if (now < nextSample || !FindFog())
                 return;
             nextSample = now + 0.125d;

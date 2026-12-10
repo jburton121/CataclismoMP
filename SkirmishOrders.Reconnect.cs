@@ -38,7 +38,7 @@ internal static partial class SkirmishOrders
     {
         if (!PublishUpgradeState())
             return false;
-        PublishCheatUnlocks();
+        PublishCheatUnlocks(int.MaxValue);
         if (pendingUnlocks.Count != 0 || !SkirmishWorld.SendState(forceReliable: true))
             return false;
         SyncRebuildSites();

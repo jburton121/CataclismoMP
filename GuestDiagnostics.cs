@@ -108,11 +108,34 @@ internal sealed class GuestDiagnostics : IDisposable
     internal byte[] Finish()
     {
         Dispose();
+        return Snapshot(-1, out _);
+    }
+
+    internal byte[] Snapshot(int previous, out int version)
+    {
+        Entry[] entries;
+        long skipped;
+        lock (gate)
+        {
+            version = sequence;
+            if (version == previous)
+                return null;
+            entries = activity.Lines.Concat(issues.Lines).ToArray();
+            skipped = Interlocked.Read(ref omitted);
+        }
         var report = new StringBuilder(Match);
-        report.Append(CultureInfo.InvariantCulture, $"\n{activity.Lines.Count + issues.Lines.Count} lines kept, {Interlocked.Read(ref omitted)} omitted");
-        foreach (var entry in activity.Lines.Concat(issues.Lines).OrderBy(entry => entry.Sequence))
+        report.Append(CultureInfo.InvariantCulture, $"\n{entries.Length} lines kept, {skipped} omitted");
+        foreach (var entry in entries.OrderBy(entry => entry.Sequence))
             report.Append(CultureInfo.InvariantCulture, $"\n[{entry.Level}/{entry.Source}] {CleanLine(UserPath.Replace(entry.Text, "%USERPROFILE%"))}");
         return Encoding.UTF8.GetBytes(report.ToString());
+    }
+
+    internal static string ReadMatch(byte[] bytes)
+    {
+        if (bytes.Length <= MatchIdLength + 1 || bytes.Length > MaxPacketBytes || bytes[MatchIdLength] != '\n')
+            return null;
+        var match = Encoding.ASCII.GetString(bytes, 0, MatchIdLength);
+        return Guid.TryParseExact(match, "N", out _) ? match : null;
     }
 
     public void Dispose()

@@ -165,10 +165,10 @@ internal static partial class SkirmishSync
         }
         else if (parts[2] == match)
         {
-            if (ReceiveReconnect(parts))
-                return true;
             if (guest && parts[1] is not ("units" or "fx" or "anim" or "work"))
                 lastHostControl = Time.realtimeSinceStartup;
+            if (ReceiveSnapshotControl(parts) || ReceiveReconnect(parts))
+                return true;
             if (parts[1] == "ping" && parts.Length == 3 && !guest)
                 connection.Send($"match pong {match}");
             else if (parts[1] == "pong" && parts.Length == 3 && guest)
@@ -282,7 +282,8 @@ internal static partial class SkirmishSync
             match = id;
             MapKey = key;
             guest = true;
-            guestRejoining = rejoin;
+            guestRejoining = true;
+            StartReconnectDeadline(loading: true);
             loadingGuest = true;
             try
             {
@@ -311,6 +312,30 @@ internal static partial class SkirmishSync
         connection.SetStatus("Guest could not find the host's stock Skirmish.");
     }
 
+    internal static bool StockMenuReady()
+    {
+        var scene = SceneManager.GetActiveScene().handle;
+        return Resources.FindObjectsOfTypeAll<MainMenuUIController>().Any(item => item.gameObject.scene.handle == scene
+            && item.CurrentState is MainMenuUIController.States.IdleSection or MainMenuUIController.States.SelectSkirmishToPlaySection)
+            && Resources.FindObjectsOfTypeAll<MainMenu_SkirmishSubsectionPanelController>()
+                .Any(item => item.gameObject.scene.handle == scene && item.skirmishScenarios != null);
+    }
+
+    internal static bool TryReloadGuest()
+    {
+        var menu = UnityEngine.Object.FindFirstObjectByType<PauseMenuController>(FindObjectsInactive.Include);
+        var exit = AccessTools.DeclaredMethod(typeof(PauseMenuController), "ReturnToMainMenuScene", Type.EmptyTypes);
+        if (!IsGuestPlaying || menu == null || exit == null)
+        {
+            connection.SetStatus("Resync could not find the stock scene transition. Rejoin from the main menu.");
+            return false;
+        }
+        SkirmishOrders.SuspendGuestOrders();
+        connection.SetStatus("Reloading the guest’s Skirmish. The host can keep playing.");
+        exit.Invoke(menu, null);
+        return true;
+    }
+
     private static void KeepGuestPaused(ref TimeState __0)
     {
         if (guest && level != null)
@@ -334,12 +359,19 @@ internal static partial class SkirmishSync
             {
                 level._timeManager.ChangeTimeState(TimeState.Pause, false, false);
                 SkirmishFog.BindGuest();
+                SkirmishOrders.Begin(match, connection, isGuest: true, awaitSnapshot: true);
             }
             localTerrain = TerrainFingerprint(__instance);
             if (restoredHost)
             {
                 StartRestoredHost();
                 return;
+            }
+            if (!guest)
+            {
+                SkirmishOrders.Begin(match, connection, isGuest: false, awaitSnapshot: true);
+                reconnectStage = ReconnectStage.Loading;
+                StartReconnectDeadline();
             }
             if (!connection.Send($"match ready {match} {localTerrain}"))
                 connection.SetStatus("Steam could not send Skirmish readiness.");
@@ -363,19 +395,18 @@ internal static partial class SkirmishSync
             connection.SetStatus("Skirmish terrain differs between host and guest.");
             return;
         }
-        if (!guest && reconnectStage != ReconnectStage.None)
+        if (!guest)
         {
             if (reconnectStage == ReconnectStage.Loading && connection.Send($"match ready {match} {localTerrain}"))
             {
                 SkirmishWorld.QueueStockAnchors();
                 reconnectStage = ReconnectStage.Baseline;
+                StartReconnectDeadline();
             }
             return;
         }
-        connection.SetStatus(guestRejoining ? "Terrain verified. Restoring the live Skirmish." : "Shared Skirmish ready. Terrain verified.");
-        SkirmishOrders.Begin(match, connection, guest);
-        if (!guest)
-            connection.ListLiveSkirmish(!SkirmishOrders.HostMatchEnded);
+        if (guestRejoining)
+            connection.SetStatus("Terrain verified. Restoring the live Skirmish.");
     }
 
     private static string TerrainFingerprint(LevelManager current)
@@ -409,6 +440,8 @@ internal static partial class SkirmishSync
             {
                 connection.ExpectGuestDiagnostics(match);
                 connection.Send($"match diagnostics-end {match}");
+                if (HostResynchronizing)
+                    connection.Send($"match snapshot-abort {match}");
             }
             ClearMatch();
         }
@@ -417,6 +450,7 @@ internal static partial class SkirmishSync
     private static void ClearMatch()
     {
         connection.CancelGuestDiagnostics();
+        ClearSnapshotTransfer();
         if (match != null && !guest)
             connection.ListLiveSkirmish(false);
         if (restoreBackgroundSetting)

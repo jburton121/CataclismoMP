@@ -80,7 +80,10 @@ internal static partial class SkirmishWorld
         if (parts.Length < 6 || !SkirmishOrders.Integer(parts[3], out var id)
             || !replicas.TryGetValue(id, out var replica) || replica.Producer == null
             || !SkirmishOrders.Counter(parts[5], out var ticks))
+        {
+            SkirmishSync.FailSnapshotRow("invalid or missing production queue");
             return;
+        }
         var producer = replica.Producer;
         if (replica.ProductionRecipes?.Signature != parts[4])
             replica.ProductionRecipes = ProductionCatalog.Read(producer);
@@ -89,10 +92,14 @@ internal static partial class SkirmishWorld
             if (!replica.ProductionCatalogMismatch)
                 log.LogWarning($"Co-op guest production queue for host id={id} has a different recipe catalog.");
             replica.ProductionCatalogMismatch = true;
+            SkirmishSync.FailSnapshotRow($"production catalog differs for {id}");
             return;
         }
         if (producer.GetProductionQueue() is not { } queue || queue == null)
+        {
+            SkirmishSync.FailSnapshotRow($"production queue is unavailable for {id}");
             return;
+        }
 
         var count = parts.Length - 6;
         var recipes = new ProductionRecipe[count];
@@ -102,7 +109,10 @@ internal static partial class SkirmishWorld
         {
             if (!SkirmishOrders.Integer(parts[6 + i], out var index) || index < 0 || index >= catalog.Recipes.Length
                 || catalog.Recipes[index] == null)
+            {
+                SkirmishSync.FailSnapshotRow($"production recipe did not resolve for {id}");
                 return;
+            }
             recipes[i] = catalog.Recipes[index];
             if (!changed && (queue[i] == null || queue[i].Pointer != recipes[i].Pointer))
                 changed = true;

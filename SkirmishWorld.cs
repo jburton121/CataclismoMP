@@ -30,10 +30,11 @@ internal static partial class SkirmishWorld
     private static int sequence;
     private static float nextRemovalSend;
     private static float stopTraceUntil;
+    private static bool bindingMovedUnit;
     private static (IntPtr Entity, ReplicaMutation Operation) authorizedMutation;
     internal static int StateSequence => sequence;
     internal static int PendingRemovals => pendingRemovals.Count;
-    internal static bool PublishingAnimation => !guest && match != null && SkirmishSync.HostCanPublish;
+    internal static bool PublishingAnimation => !guest && match != null && SkirmishSync.HostCanPublish && !SkirmishSync.HostResynchronizing;
     internal static bool PresentingConstruction { get; private set; }
     internal static long Timestamp => (long)(Time.realtimeSinceStartupAsDouble * 1000);
 
@@ -46,7 +47,7 @@ internal static partial class SkirmishWorld
     {
         internal readonly WorldEntity Entity = entity;
         internal readonly bool Initial = initial;
-        internal readonly StockAnchor? Anchor = initial
+        internal readonly StockAnchor? Anchor = initial && (!unit || GameHooks.Level?._isFreshNewScenario == true)
             ? new StockAnchor(entity.GetUniqueID(), entity.GetEntityType()?.name, entity.GetFactionByte(),
                 unit ? -1 : (int)entity.Cast<DiscreteEntity>().GetDiscreteRotation(), entity.transform.position)
             : null;
@@ -58,6 +59,8 @@ internal static partial class SkirmishWorld
         internal readonly AutomaticRepairableComponent Repairable = unit ? null : entity.SafeGetAutonomousComponent<AutomaticRepairableComponent>();
         internal readonly ProductionComponent Producer = unit ? null : entity.SafeGetAutonomousComponent<ProductionComponent>();
         internal readonly ImproveEntityComponent Improvement = unit ? null : entity.SafeGetAutonomousComponent<ImproveEntityComponent>();
+        internal readonly PieceRobustness Robustness = FindRobustness(entity, unit);
+        internal WallState? PublishedWall;
         internal ProductionCatalog ProductionRecipes;
         internal string PublishedProduction;
         internal string PublishedRally;
@@ -89,6 +92,10 @@ internal static partial class SkirmishWorld
         internal readonly SupplyChainResourceGathererComponent Gatherer = unit ? null : entity.SafeGetAutonomousComponent<SupplyChainResourceGathererComponent>();
         internal readonly AutomaticRepairableComponent Repairable = unit ? null : entity.SafeGetAutonomousComponent<AutomaticRepairableComponent>();
         internal readonly ProductionComponent Producer = unit ? null : entity.SafeGetAutonomousComponent<ProductionComponent>();
+        internal readonly PieceRobustness Robustness = FindRobustness(entity, unit);
+        internal WallState? Wall;
+        internal long WallStamp = -1;
+        internal bool WallVisualReady;
         internal ProductionCatalog ProductionRecipes;
         internal bool ProductionCatalogMismatch;
         internal int Sequence;
@@ -128,6 +135,7 @@ internal static partial class SkirmishWorld
         nextRemovalSend = 0f;
         nextEnemyFog = 0d;
         stopTraceUntil = 0f;
+        bindingMovedUnit = false;
         tracked.Clear();
         auditedUpgradeProducers.Clear();
         pendingRallyMarkers.Clear();
@@ -180,7 +188,7 @@ internal static partial class SkirmishWorld
             return;
         SkirmishOrders.RetireRecycleCancellation(id);
         HorrorVisuals.Untrack(id);
-        if ((!item.Sent || !SkirmishSync.HostCanPublish) && !anchoredForReconnect.Remove(id))
+        if (!item.Sent && !anchoredForReconnect.Remove(id))
             return;
         anchoredForReconnect.Remove(id);
         var row = id.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -368,7 +376,7 @@ internal static partial class SkirmishWorld
         if (guest || match == null || !connection.HasCompatiblePeer)
             return false;
 
-        if (pendingRemovals.Count > 0 && Time.realtimeSinceStartup >= nextRemovalSend)
+        if (pendingRemovals.Count > 0 && (forceReliable || Time.realtimeSinceStartup >= nextRemovalSend))
         {
             nextRemovalSend = Time.realtimeSinceStartup + 0.75f;
             var prefix = $"match remove {match}";
@@ -397,6 +405,8 @@ internal static partial class SkirmishWorld
         var batch = new StringBuilder(header);
         var workHeader = FormattableString.Invariant($"match work {match} {stamp} {ticks}");
         var work = new StringBuilder(workHeader);
+        var rosterHeader = $"match snapshot-roster {match}";
+        var roster = forceReliable ? new StringBuilder(rosterHeader) : null;
         // A reliable snapshot each second lets each unit recover after lost motion packets.
         var reliable = forceReliable || sequence % 4 == 1;
         var snapshotSent = false;
@@ -408,13 +418,31 @@ internal static partial class SkirmishWorld
             var transform = entity.transform;
             var health = Mathf.Max(0f, entity.GetCurrentHealth());
             if (!float.IsFinite(health))
+            {
+                if (forceReliable)
+                    return false;
                 continue;
+            }
+            if (roster != null)
+            {
+                if (roster.Length + 12 > BatchLimit)
+                {
+                    if (!connection.Send(roster.ToString()))
+                        return false;
+                    roster.Clear().Append(rosterHeader);
+                }
+                roster.Append(System.Globalization.CultureInfo.InvariantCulture, $" {id}");
+            }
             var facing = transform.eulerAngles.y;
             if (!item.Sent)
             {
                 var type = entity.GetEntityType()?.name;
                 if (string.IsNullOrEmpty(type))
+                {
+                    if (forceReliable)
+                        return false;
                     continue;
+                }
                 var rotation = item.Unit ? -1 : (int)entity.Cast<DiscreteEntity>().GetDiscreteRotation();
                 var p = transform.position;
                 var verb = item.Initial ? "existing" : "spawn";
@@ -423,7 +451,11 @@ internal static partial class SkirmishWorld
                 item.Sent = connection.Send(FormattableString.Invariant(
                     $"match {verb} {match} {id} {type} {entity.GetFactionByte()} {rotation} {facing:F2} {p.x:R} {p.y:R} {p.z:R} {health:R} {fog} {(improved ? 1 : 0)}"));
                 if (!item.Sent)
+                {
+                    if (forceReliable)
+                        return false;
                     continue;
+                }
                 item.PublishedImproved = improved;
                 item.SentFogBand = FogBand(item.Fog, fog);
                 if (GameHooks.TraceGameplay && !item.Initial && !item.Unit)
@@ -455,11 +487,14 @@ internal static partial class SkirmishWorld
                 improvementsQueued &= SendImprovementState(id, item);
                 SendConstruction(id, item);
                 SendWorkerAssignment(id, item);
-                SendWorkers(work, workHeader, id, item);
+                if (!forceReliable)
+                    SendWorkers(work, workHeader, id, item);
                 SendProductionQueue(id, item);
                 SendRallyState(id, item);
                 var repairing = item.Repairable?.isRepairing == true;
-                if ((item.Health != health || item.Repairing != repairing) && connection.Send(FormattableString.Invariant(
+                if (item.Robustness != null)
+                    SendWallState(id, item, stamp, health, repairing);
+                else if ((item.Health != health || item.Repairing != repairing) && connection.Send(FormattableString.Invariant(
                     $"match health {match} {id} {health:R} {(repairing ? 1 : 0)} {stamp}")))
                 {
                     if (GameHooks.TraceGameplay && item.Health != health)
@@ -481,8 +516,11 @@ internal static partial class SkirmishWorld
                 LogStopPosition("host", id, stamp, position);
             item.Animation ??= new UnitAnimation(entity, id);
             var sample = item.Animation.CaptureNetwork(stamp, ticks);
-            var row = FormattableString.Invariant(
-                $" {id} {position.x:F2} {position.y:F2} {position.z:F2} {facing:F1} {health:F2} {sample.Instance} {sample.Kind} {sample.Clip} {sample.Phase:F3} {sample.Rate:F3} {(sample.Loop ? 1 : 0)}");
+            var pose = forceReliable
+                ? FormattableString.Invariant($" {id} {position.x:R} {position.y:R} {position.z:R} {facing:R} {health:R}")
+                : FormattableString.Invariant($" {id} {position.x:F2} {position.y:F2} {position.z:F2} {facing:F1} {health:F2}");
+            var row = pose + FormattableString.Invariant(
+                $" {sample.Instance} {sample.Kind} {sample.Clip} {sample.Phase:F3} {sample.Rate:F3} {(sample.Loop ? 1 : 0)}");
             Debug.Assert(header.Length + row.Length <= BatchLimit);
             if (batch.Length + row.Length > BatchLimit)
             {
@@ -492,6 +530,10 @@ internal static partial class SkirmishWorld
             batch.Append(row);
         }
         snapshotSent |= connection.Send(batch.ToString(), reliable);
+        if (roster != null && roster.Length > rosterHeader.Length && !connection.Send(roster.ToString()))
+            return false;
+        if (forceReliable)
+            SendEnemyFog(Time.realtimeSinceStartupAsDouble, force: true);
         performance?.ObserveSnapshot(ticks, snapshotSent);
         if (work.Length > workHeader.Length)
             connection.Send(work.ToString(), reliable: false);
@@ -602,12 +644,14 @@ internal static partial class SkirmishWorld
                         if (SkirmishSync.GuestRejoining && !replicas.ContainsKey(id) && !removals.Contains(id))
                         {
                             reconnectSpawnFailed = true;
+                            SkirmishSync.FailSnapshotRow($"entity {id} could not be installed");
                             connection.SetStatus("Could not restore a match entity. Return to the menu to rejoin again.");
                         }
                     }
                     catch (Exception error)
                     {
                         reconnectSpawnFailed = true;
+                        SkirmishSync.FailSnapshotRow($"entity {id} could not be installed");
                         log.LogWarning($"Co-op guest spawn failed for {parts[4]} id={id}: {error.Message}");
                     }
                     finally
@@ -615,6 +659,8 @@ internal static partial class SkirmishWorld
                         installingReplica = false;
                     }
                 }
+                else
+                    SkirmishSync.FailSnapshotRow("invalid entity row");
                 return true;
             case "enemy-fog":
                 ReceiveEnemyFog(parts);
@@ -659,6 +705,7 @@ internal static partial class SkirmishWorld
                 }
                 catch (Exception error)
                 {
+                    SkirmishSync.FailSnapshotRow($"production queue: {error.Message}");
                     log.LogWarning($"Co-op guest production update failed: {error.Message}");
                 }
                 return true;
@@ -669,11 +716,15 @@ internal static partial class SkirmishWorld
                 }
                 catch (Exception error)
                 {
+                    SkirmishSync.FailSnapshotRow($"rally state: {error.Message}");
                     log.LogWarning($"Co-op guest rally presentation failed: {error.Message}");
                 }
                 return true;
             case "improved":
                 ReceiveImprovementState(parts);
+                return true;
+            case "wall":
+                ReceiveWallState(parts);
                 return true;
             case "guide":
                 ReceiveOrderGuide(parts);
@@ -693,12 +744,17 @@ internal static partial class SkirmishWorld
                     try
                     {
                         ApplyConstruction(piece, structure, (ConstructionState)phase, remaining);
+                        if (structure.Buildable == null || structure.Buildable.GetMyConstructionState() != (ConstructionState)phase)
+                            SkirmishSync.FailSnapshotRow($"construction state did not apply for {piece}");
                     }
                     catch (Exception error)
                     {
+                        SkirmishSync.FailSnapshotRow($"construction state for {piece}: {error.Message}");
                         log.LogWarning($"Co-op guest construction failed for host id={piece}: {error.Message}");
                     }
                 }
+                else
+                    SkirmishSync.FailSnapshotRow("invalid construction state");
                 return true;
             case "remove":
                 ReceiveRemovals(parts);
@@ -732,23 +788,9 @@ internal static partial class SkirmishWorld
             return;
         var unit = rotation == -1;
         WorldEntity entity = null;
-        if (initial && SkirmishSync.GuestRejoining)
+        if (initial)
             reservedStock.Remove(id, out entity);
-        else if (initial)
-        {
-            world.TryGetWorldEntityByUniqueId(id, out entity);
-            if (!Matches(entity))
-            {
-                entity = null;
-                foreach (var item in world.GetAllAliveWorldEntities())
-                {
-                    if (!Matches(item))
-                        continue;
-                    entity = item;
-                    break;
-                }
-            }
-        }
+        var reused = entity != null;
         if (entity == null)
         {
             if (!factions.TryGetValue(factionId, out var faction))
@@ -796,6 +838,14 @@ internal static partial class SkirmishWorld
             log.LogWarning($"Co-op guest native spawn failed for {typeName} id={id}.");
             return;
         }
+        if (!unit && (entity.Cast<DiscreteEntity>().GetDiscreteRotation() != (Rotation)rotation
+            || GameHooks.IsImprovedPiece(entity) != improved))
+            SkirmishSync.FailSnapshotRow($"piece rotation or improvement did not apply for {id}");
+        if (unit)
+        {
+            entity.transform.SetPositionAndRotation(position, Quaternion.Euler(0f, facing, 0f));
+            bindingMovedUnit = true;
+        }
         var replica = new Replica(entity, unit, id);
         replicas.Add(id, replica);
         claimed.Add(entity.Pointer, id);
@@ -813,7 +863,10 @@ internal static partial class SkirmishWorld
                 log.LogInfo($"Co-op guest made enemy passive host id={id}.");
         }
         replica.Animation?.TraceRegistration();
-        ApplyHealth(id, replica, health);
+        if (replica.Robustness == null)
+            ApplyHealth(id, replica, health);
+        if (GameHooks.TraceGameplay && unit)
+            log.LogInfo($"Co-op guest unit binding host id={id} local id={entity.GetUniqueID()} expected={position} root={entity.transform.position} reused={reused}");
         if (!initial)
         {
             log.LogInfo($"Co-op guest spawned {typeName} host id={id}, local id={entity.GetUniqueID()}.");
@@ -821,9 +874,6 @@ internal static partial class SkirmishWorld
                 log.LogInfo($"Co-op guest structure host id={id} type={typeName} rotation={structure.GetDiscreteRotation()} position={structure.transform.position} improved={GameHooks.IsImprovedPiece(structure)}");
         }
 
-        bool Matches(WorldEntity item) => item != null && !claimed.ContainsKey(item.Pointer)
-            && item.GetFactionByte() == factionId && item.GetEntityType()?.name == typeName
-            && (item.transform.position - position).sqrMagnitude < 0.25f;
     }
 
     private static void ApplyImprovedReplica(WorldEntity entity)
@@ -870,13 +920,13 @@ internal static partial class SkirmishWorld
         return true;
     }
 
-    private static void ApplyHealth(int id, Replica replica, float health, bool feedback = false)
+    private static void ApplyHealth(int id, Replica replica, float health, bool feedback = false, bool refresh = false)
     {
         var entity = replica.Entity;
         if (entity == null)
             return;
         var previous = entity.GetCurrentHealth();
-        if (MathF.Abs(previous - health) < 0.01f)
+        if (!refresh && MathF.Abs(previous - health) < 0.01f)
             return;
         try
         {
@@ -961,7 +1011,8 @@ internal static partial class SkirmishWorld
     {
         if (!guest || match == null || !presentation.Ready)
             return;
-        var moved = false;
+        var moved = bindingMovedUnit;
+        bindingMovedUnit = false;
         var now = Timestamp;
         var (stamp, ticks) = presentation.Advance(now);
         PresentWorkVisuals(now, stamp, ticks);

@@ -3,7 +3,7 @@
     <TargetFramework>net6.0</TargetFramework>
     <LangVersion>12</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Cataclismo</GameDir>
     <LoaderDir>$(GameDir)\BepInEx\core</LoaderDir>
     <InteropDir>$(GameDir)\BepInEx\interop</InteropDir>

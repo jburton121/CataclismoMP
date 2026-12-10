@@ -59,6 +59,7 @@ internal static partial class SkirmishSync
         SkirmishOrders.Begin(match, connection, isGuest: false, awaitSnapshot: true);
         var guestConnected = connection.HasCompatiblePeer && connection.PeerId == boundGuest;
         reconnectStage = guestConnected ? ReconnectStage.Loading : ReconnectStage.Waiting;
+        StartReconnectDeadline(loading: true);
         nextReconnectAnnouncement = 0;
         connection.ListLiveSkirmish(true);
         connection.SetStatus(guestConnected

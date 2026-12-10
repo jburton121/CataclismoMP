@@ -125,12 +125,12 @@ internal static partial class SkirmishOrders
     private static bool AllowGameplayInputOutsideCoopHud()
     {
         var cheats = CanUseHostCheats;
-        var diagnostics = connection is { CanOfferGuestDiagnostics: true };
-        if (!cheats && !diagnostics)
+        var guestHud = connection is { CanResyncGuest: true } or { CanOfferGuestDiagnostics: true };
+        if (!cheats && !guestHud)
             return true;
         var position = Input.mousePosition;
         var pointer = new Vector2(position.x, Screen.height - position.y);
-        return !new Rect(24, 128, 475, 118).Contains(pointer)
+        return !connection.InGameStatusArea.Contains(pointer)
             && (!cheats || !cheatsOpen || (cheatAmountControl == 0 && !CheatRect.Contains(pointer)));
     }
 
@@ -382,15 +382,15 @@ internal static partial class SkirmishOrders
             pendingUnlocks.Enqueue(token);
     }
 
-    private static void PublishCheatUnlocks()
+    private static void PublishCheatUnlocks(int maxBatches = 4)
     {
-        for (var batch = 0; pendingUnlocks.Count > 0 && batch < 4; batch++)
+        for (var batch = 0; pendingUnlocks.Count > 0 && batch < maxBatches; batch++)
         {
             var message = new System.Text.StringBuilder($"match cheat-unlock {match}");
             var count = 0;
             foreach (var token in pendingUnlocks)
             {
-                if (message.Length + 1 + token.Length > 512)
+                if (message.Length + 1 + token.Length > connection.ControlPacketLimit)
                     break;
                 message.Append(' ').Append(token);
                 count++;

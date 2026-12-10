@@ -5,14 +5,13 @@ namespace CataclismoMP;
 
 internal static partial class SkirmishSync
 {
-    private enum ReconnectStage { None, Waiting, Loading, Baseline, Snapshot }
+    private enum ReconnectStage { None, Waiting, Loading, Baseline, Snapshot, Verify, Ready }
 
     private static ReconnectStage reconnectStage;
     private static ulong boundGuest;
     private static int hostDifficulty;
     private static float nextReconnectAnnouncement;
     private static bool guestDetached, guestRejoining, baselineAccepted;
-    private static long pendingLiveStamp = -1;
 
     internal static bool IsInvitedGuest(ulong peer)
     {
@@ -22,13 +21,15 @@ internal static partial class SkirmishSync
     internal static bool CanInviteReconnect => !guest && level != null && SkirmishOrders.HasHostSession
         && !SkirmishOrders.HostMatchEnded;
     internal static bool HostCanPublish => !guest && level != null && localTerrain != null && localTerrain == remoteTerrain
-        && (reconnectStage is ReconnectStage.None or ReconnectStage.Snapshot) && connection.HasCompatiblePeer;
+        && (reconnectStage is ReconnectStage.None or ReconnectStage.Snapshot or ReconnectStage.Verify or ReconnectStage.Ready)
+        && connection.HasCompatiblePeer;
 
     internal static bool GuestRejoining => guestRejoining;
     internal static bool HostResynchronizing => !guest && reconnectStage != ReconnectStage.None;
 
     private static void SuspendHostPeer()
     {
+        ClearSnapshotTransfer();
         remoteTerrain = null;
         reconnectStage = ReconnectStage.Waiting;
         SkirmishOrders.SuspendGuestOrders();
@@ -50,6 +51,7 @@ internal static partial class SkirmishSync
         match = Guid.NewGuid().ToString("N");
         hostPaused = null;
         reconnectStage = ReconnectStage.Loading;
+        StartReconnectDeadline(loading: true);
         nextReconnectAnnouncement = 0;
         SkirmishOrders.AttachReturningGuest(match);
         SkirmishWaveHud.Clear();
@@ -70,26 +72,26 @@ internal static partial class SkirmishSync
                 return true;
             case "stock-anchor" when guestRejoining && !baselineAccepted:
                 SkirmishWorld.ReceiveStockAnchor(parts);
+                StartReconnectDeadline();
                 return true;
             case "stock-baseline" when guestRejoining && parts.Length == 3:
                 baselineAccepted = true;
                 SkirmishWorld.ReconcileStockBaseline();
+                StartReconnectDeadline();
                 return true;
             case "stock-baseline-ok" when !guest && reconnectStage == ReconnectStage.Baseline && parts.Length == 3:
                 if (SkirmishWorld.StockAnchorsSent)
+                {
                     reconnectStage = ReconnectStage.Snapshot;
-                return true;
-            case "live" when guestRejoining && parts.Length == 4:
-                if (SkirmishOrders.Counter(parts[3], out var stamp))
-                    pendingLiveStamp = stamp;
-                return true;
-            case "rejoined" when !guest && reconnectStage == ReconnectStage.None && parts.Length == 3:
-                SkirmishOrders.FinishReturningGuest();
-                connection.SetStatus("Guest rejoined the live Skirmish.");
+                    StartReconnectDeadline();
+                }
                 return true;
         }
         if (guest && parts[1] == "outcome")
-            pendingLiveStamp = -1;
+        {
+            ClearSnapshotTransfer();
+            guestRejoining = false;
+        }
         return false;
     }
 
@@ -97,6 +99,18 @@ internal static partial class SkirmishSync
     {
         if (!connection.HasCompatiblePeer || guestDetached)
             return;
+        if (!guest && SkirmishOrders.HostMatchEnded && reconnectStage is not (ReconnectStage.None or ReconnectStage.Waiting))
+        {
+            connection.Send("rejoin-ended");
+            SuspendHostPeer();
+            return;
+        }
+        if (reconnectDeadline > 0 && Time.realtimeSinceStartup > reconnectDeadline)
+        {
+            if (!guest || guestRejoining)
+                AbortSnapshot("the connection made no sync progress");
+            return;
+        }
         if (guestRejoining)
         {
             if (remoteTerrain == null && localTerrain != null && Time.realtimeSinceStartup >= nextReconnectAnnouncement)
@@ -105,12 +119,9 @@ internal static partial class SkirmishSync
                 connection.Send($"match ready {match} {localTerrain}");
             }
             if (baselineAccepted && SkirmishWorld.StockBaselineReady && connection.Send($"match stock-baseline-ok {match}"))
-                baselineAccepted = false;
-            if (pendingLiveStamp >= 0 && SkirmishOrders.GuestProgressionReady && SkirmishWorld.PresentedSnapshot(pendingLiveStamp)
-                && SkirmishFog.HasReceivedSnapshot && connection.Send($"match rejoined {match}"))
             {
-                pendingLiveStamp = -1;
-                SkirmishOrders.EnableGuestOrders("Rejoined the live Skirmish.");
+                baselineAccepted = false;
+                StartReconnectDeadline();
             }
             return;
         }
@@ -125,16 +136,14 @@ internal static partial class SkirmishSync
                 CheckTerrain();
                 break;
             case ReconnectStage.Baseline:
-                SkirmishWorld.PublishStockAnchors();
+                if (SkirmishWorld.PublishStockAnchors())
+                    StartReconnectDeadline();
                 break;
             case ReconnectStage.Snapshot:
-                var previousFailures = connection.ReliableSendFailures;
-                SkirmishWaveHud.Publish(connection, match, level._timeManager);
-                SkirmishObjective.Publish(connection, match, force: true);
-                PublishHostClock(level._timeManager);
-                if (SkirmishOrders.PublishReconnectSnapshot() && connection.ReliableSendFailures == previousFailures
-                    && connection.Send(FormattableString.Invariant($"match live {match} {SkirmishWorld.LastSnapshotStamp}")))
-                    reconnectStage = ReconnectStage.None;
+                PublishSnapshotTransfer();
+                break;
+            case ReconnectStage.Ready:
+                FinishSnapshotTransfer();
                 break;
         }
     }
@@ -153,6 +162,6 @@ internal static partial class SkirmishSync
         hostDifficulty = 0;
         nextReconnectAnnouncement = 0;
         guestDetached = guestRejoining = baselineAccepted = false;
-        pendingLiveStamp = -1;
+        reconnectDeadline = 0;
     }
 }

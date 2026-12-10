@@ -51,14 +51,15 @@ internal static class Setup
                 window.StartPosition = FormStartPosition.CenterScreen;
                 window.FormBorderStyle = FormBorderStyle.FixedDialog;
                 window.ControlBox = false;
-                window.Controls.Add(new Label { Text = "Installing Cataclismo MP…", AutoSize = true, Left = 16, Top = 15 });
+                window.Controls.Add(new Label { Text = "Setting up Cataclismo MP…", AutoSize = true, Left = 16, Top = 15 });
                 window.Controls.Add(new ProgressBar { Left = 16, Top = 45, Width = 448, Style = ProgressBarStyle.Marquee });
                 window.Shown += async (sender, eventArgs) =>
                 {
                     try
                     {
-                        await Task.Run(() => Install(game));
-                        MessageBox.Show(window, "Cataclismo MP is installed. Launch Cataclismo through Steam and choose Host Co-op or accept a friend’s invite.",
+                        var updated = await Task.Run(() => Install(game));
+                        var result = updated ? "Cataclismo MP has been updated. Your settings were kept." : "Cataclismo MP is installed.";
+                        MessageBox.Show(window, result + " Launch Cataclismo through Steam and choose Host Co-op or accept a friend’s invite.",
                             Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                     catch (UnauthorizedAccessException error)
@@ -136,15 +137,18 @@ internal static class Setup
         return null;
     }
 
-    internal static void Install(string game)
+    internal static bool Install(string game)
     {
         ValidateGame(game);
-        EnsureLoader(game);
-
         var plugin = Path.Combine(game, "BepInEx", "plugins", "CataclismoMP.dll");
+        var config = Path.Combine(game, "BepInEx", "config", "cataclismomp.prototype.cfg");
+        var updating = File.Exists(plugin);
+        EnsureLoader(game, updating);
         using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("CataclismoMP.dll"))
             WriteAtomically(plugin, output => source.CopyTo(output));
-        SetIni(Path.Combine(game, "BepInEx", "config", "cataclismomp.prototype.cfg"), "Development", "EnableSteamLobby", "true");
+        if (!updating || !File.Exists(config))
+            SetIni(config, "Development", "EnableSteamLobby", "true");
+        return updating;
     }
 
     private static void ValidateGame(string game)
@@ -166,11 +170,11 @@ internal static class Setup
                 catch (Win32Exception) { continue; }
                 catch (InvalidOperationException) { continue; }
                 if (String.Equals(runningGame, executable, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Close Cataclismo before installing the mod.");
+                    throw new InvalidOperationException("Close Cataclismo before installing or updating the mod.");
             }
     }
 
-    private static void EnsureLoader(string game)
+    private static void EnsureLoader(string game, bool updating)
     {
         var core = Path.Combine(game, LoaderAssembly);
         var doorstop = Path.Combine(game, "winhttp.dll");
@@ -181,7 +185,8 @@ internal static class Setup
                 || !File.Exists(Path.Combine(game, "dotnet", "coreclr.dll")) || !File.Exists(config)
                 || !File.ReadAllText(config).Contains(LoaderAssembly))
                 throw new InvalidOperationException("A different or incomplete loader is installed. This setup requires BepInEx 6 IL2CPP x64 build 793.");
-            SetIni(config, "General", "enabled", "true");
+            if (!updating)
+                SetIni(config, "General", "enabled", "true");
             return;
         }
 

@@ -11,11 +11,15 @@ This repository contains the co-op prototype for Windows Steam build `26567702`.
 
 Use a fresh Skirmish for this test. The expanded build catalog is awaiting a player-run check. For regular single-player, leave the prototype settings off.
 
+With protocol 41 on both PCs, the guest can click **Resync Match** in the co-op HUD. The guest reloads the map and rejoins the host’s live match while the host keeps playing. Wait for **Shared Skirmish ready** before issuing orders again.
+
 ## Build and install
 
 ### Windows installer
 
-Download `CataclismoMP-Setup.exe` from the [v0.1.1 release](https://github.com/jburton121/CataclismoMP/releases/tag/v0.1.1) and run it with Cataclismo closed. Both players need this protocol 39 release. Setup finds the Steam installation, checks build `26567702`, and enables co-op. If Steam detection fails, select the folder containing `Cataclismo.exe`. On a fresh installation, setup downloads the tested BepInEx 6 IL2CPP Windows x64 build 793. Windows may ask for administrator permission if the game is in a protected folder.
+Download `CataclismoMP-Setup.exe` from the [v0.1.2 release](https://github.com/jburton121/CataclismoMP/releases/tag/v0.1.2) and run it with Cataclismo closed. Both players need protocol 41. If the mod is already installed, setup replaces the mod in place and keeps your existing settings and saves.
+
+Setup finds the Steam installation and checks build `26567702`. If Steam detection fails, select the folder containing `Cataclismo.exe`. On a fresh installation, setup enables co-op and downloads BepInEx 6 IL2CPP Windows x64 build 793 if needed. Windows may ask for administrator permission if the game is in a protected folder.
 
 ### Build from source
 
@@ -33,7 +37,9 @@ Run `./installer/Build-Installer.ps1` from PowerShell on Windows to build `bin/i
 
 On protocol 39, the guest can click **Share guest logs at match end** in the co-op HUD. This collects new co-op activity and Unity or IL2CPP warnings and errors for the current match. **Stop sharing guest logs** discards the buffer. After victory, defeat, or the host returning to the menu, the host can search `BepInEx/LogOutput.log` for `Co-op guest post-match diagnostics`. Keep both clients connected until the report arrives. A crash or disconnect can prevent delivery.
 
-The buffer keeps up to 24 activity lines and 16 warning or error lines. It sends one report of at most 16 KiB when the match ends, with no diagnostic network traffic during play. It collects the first line of new messages after opt-in and omits local log files and stack dumps.
+The buffer keeps up to 24 activity lines and 16 warning or error lines. It collects the first line of new messages after opt-in and omits local log files and stack dumps. A normal match sends one report of at most 16 KiB when it ends.
+
+With protocol 40 on both PCs, choose **Share guest logs after match or crash**. A background worker saves a small checkpoint in the guest's local app data every five seconds when the buffer changes. After a crash, relaunch and accept another invite from the same host. The mod sends the last checkpoint once the Steam connection is established, even if the old match ended. On the host, search `BepInEx/LogOutput.log` for `Co-op guest recovered crash diagnostics`. The checkpoint may miss the last few seconds before a crash. Opting out or ending normally clears the checkpoint. Recovery expires after 24 hours.
 
 In `BepInEx/config/cataclismomp.prototype.cfg`, set `TraceGameplay = true` to record level readiness, player entity IDs, moves, and placement results with resource totals. Set `EnableLocalOrders = true` to enable the development order reader. Both flags default to `false` and take effect on restart.
 

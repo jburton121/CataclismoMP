@@ -36,6 +36,8 @@ internal static partial class SkirmishWorld
         replica.ProductionRecipes = null;
         if (GameHooks.IsImprovedPiece(replica.Entity))
             log.LogInfo($"Co-op guest improved existing structure host id={id} type={replica.Entity.GetEntityType()?.name}.");
+        else
+            SkirmishSync.FailSnapshotRow($"improvement did not apply for {id}");
     }
 
     private static void AuditProducerUpgrades(HostEntity item)

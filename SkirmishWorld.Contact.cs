@@ -6,7 +6,8 @@ namespace CataclismoMP;
 internal static partial class SkirmishWorld
 {
     internal readonly record struct ContactPose(int Id, long Stamp, long Ticks, float Scale, Vector3 Position, float Facing);
-    private readonly record struct StructureUpdate(int Id, float Health, bool Repairing, CombatEffects.DeathPose? Death);
+    private readonly record struct StructureUpdate(int Id, float Health, bool Repairing, CombatEffects.DeathPose? Death,
+        WallState? Wall = null);
     private static readonly PriorityQueue<StructureUpdate, (long Stamp, long Order)> structureUpdates = new();
     private static readonly HashSet<int> queuedStructureRemovals = new();
     private static long structureUpdateOrder;
@@ -93,7 +94,9 @@ internal static partial class SkirmishWorld
     private static void PresentStructureUpdates(long stamp)
     {
         List<int> acknowledged = null;
-        while (structureUpdates.TryPeek(out var update, out var priority) && priority.Stamp <= stamp)
+        HashSet<int> refreshedWalls = null;
+        var budget = SkirmishSync.GuestRejoining ? 64 : int.MaxValue;
+        while (budget-- > 0 && structureUpdates.TryPeek(out var update, out var priority) && priority.Stamp <= stamp)
         {
             structureUpdates.Dequeue();
             if (update.Death is { } death)
@@ -110,9 +113,37 @@ internal static partial class SkirmishWorld
                     if (GameHooks.TraceGameplay)
                         log.LogInfo($"Co-op guest repair host id={update.Id} active={update.Repairing} health={update.Health:R}");
                 }
-                ApplyHealth(update.Id, replica, update.Health, feedback: true);
+                if (update.Wall is { } wall)
+                {
+                    try
+                    {
+                        if (ApplyWallState(update.Id, replica, wall, priority.Stamp))
+                            (refreshedWalls ??= new()).Add(update.Id);
+                    }
+                    catch (Exception error)
+                    {
+                        log.LogWarning($"Co-op guest wall state could not apply for {update.Id}: {error.Message}");
+                    }
+                }
+                else
+                    ApplyHealth(update.Id, replica, update.Health, feedback: true);
             }
         }
+        if (refreshedWalls != null)
+            foreach (var id in refreshedWalls)
+            {
+                if (!replicas.TryGetValue(id, out var replica) || replica.Entity == null || replica.Robustness == null)
+                    continue;
+                try
+                {
+                    replica.Robustness.OnPieceRobustnessTierChangeTriggered?.Invoke(replica.Robustness);
+                    replica.WallVisualReady = true;
+                }
+                catch (Exception error)
+                {
+                    log.LogWarning($"Co-op guest wall visuals could not refresh for {id}: {error.Message}");
+                }
+            }
         ConfirmRemovals(acknowledged);
     }
 

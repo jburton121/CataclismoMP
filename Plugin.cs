@@ -11,8 +11,8 @@ namespace CataclismoMP;
 public sealed class Plugin : BasePlugin
 {
     private const string Id = "cataclismomp.prototype";
-    private const string Version = "0.1.1";
-    internal const int NetworkProtocol = 39;
+    private const string Version = "0.1.2";
+    internal const int NetworkProtocol = 41;
     private const string SupportedBuild = "26567702";
     private const string SupportedHash = "02FFFEBFEF67597E6011B36BEC8BAD6DEA761F341404FB777904F2ACB1E5AF75";
 

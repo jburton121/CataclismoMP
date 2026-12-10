@@ -29,6 +29,8 @@ public sealed partial class SteamLobby : MonoBehaviour
     private bool compatible;
     private bool wantsRejoin;
     private bool liveSkirmishListed;
+    private bool guestReloadRequested, guestReloading;
+    private float guestReloadDeadline;
     private float nextProbe;
     private float nextHello;
     private float helloDeadline;
@@ -45,7 +47,13 @@ public sealed partial class SteamLobby : MonoBehaviour
     internal bool HasCompatiblePeer => compatible && peer.m_SteamID != 0;
     internal bool IsHost => isHost;
     internal ulong PeerId => peer.m_SteamID;
+    internal bool CanResyncGuest => !isHost && HasCompatiblePeer && SkirmishSync.IsGuestPlaying;
+    internal Rect InGameStatusArea => new(24, 128, 475,
+        (GameHooks.TraceGameplay && !isHost && HasCompatiblePeer ? 146 : 118) + (CanResyncGuest ? 28 : 0));
     internal int ReliableSendFailures { get; private set; }
+    internal int ControlPacketLimit => snapshotCapture == null ? 512 : 485;
+    private List<string> snapshotCapture;
+    private bool snapshotCaptureFailed;
 
     [HideFromIl2Cpp]
     internal void Configure(ManualLogSource logger, string fingerprint)
@@ -63,7 +71,7 @@ public sealed partial class SteamLobby : MonoBehaviour
             return;
         var showVisualTest = GameHooks.TraceGameplay && !IsHost && HasCompatiblePeer;
         var showCheats = SkirmishOrders.CanUseHostCheats;
-        GUILayout.BeginArea(new Rect(24, IsMenu() ? 24 : 128, 475, showVisualTest ? 146 : 118), GUI.skin.box);
+        GUILayout.BeginArea(IsMenu() ? new Rect(24, 24, 475, showVisualTest ? 146 : 118) : InGameStatusArea, GUI.skin.box);
         try
         {
             if (IsMenu() && lobby.m_SteamID == 0 && pending.m_SteamAPICall == 0 && GUILayout.Button("Host Co-op"))
@@ -91,6 +99,8 @@ public sealed partial class SteamLobby : MonoBehaviour
             if (status.Length > 0)
                 GUILayout.Label(status);
             DrawGuestDiagnostics();
+            if (CanResyncGuest && !guestReloadRequested && !guestReloading && GUILayout.Button("Resync Match"))
+                guestReloadRequested = true;
             if (showVisualTest && GUILayout.Button(HorrorVisuals.CorrectGuest ? "Use stock horror visuals (baseline)" : "Enable horror visual correction"))
                 HorrorVisuals.ToggleCorrection();
             if (showCheats && GUILayout.Button("Host cheats"))
@@ -124,6 +134,7 @@ public sealed partial class SteamLobby : MonoBehaviour
                 }
                 if (SkirmishSync.IsActive)
                     wantsRejoin = false;
+                PumpGuestReload();
                 if (wantsRejoin && !isHost && HasCompatiblePeer && !SkirmishSync.IsActive && IsMenu()
                     && Time.realtimeSinceStartup >= nextRejoinRequest)
                 {
@@ -132,6 +143,7 @@ public sealed partial class SteamLobby : MonoBehaviour
                 }
                 SkirmishSync.Update();
                 ReceiveGuestDiagnostics();
+                PumpCrashRecovery();
             }
             else if (compatible)
                 DrainPeer();
@@ -145,12 +157,49 @@ public sealed partial class SteamLobby : MonoBehaviour
         }
     }
 
+    private void PumpGuestReload()
+    {
+        if (guestReloadRequested)
+        {
+            guestReloadRequested = false;
+            try
+            {
+                if (!CanResyncGuest || !SkirmishSync.TryReloadGuest())
+                    return;
+                guestReloading = true;
+                guestReloadDeadline = Time.realtimeSinceStartup + 60f;
+            }
+            catch (Exception error)
+            {
+                SetStatus($"Could not reload the guest scene: {error.Message}");
+                return;
+            }
+        }
+        if (!guestReloading)
+            return;
+        if (!HasCompatiblePeer || Time.realtimeSinceStartup >= guestReloadDeadline)
+        {
+            guestReloading = false;
+            SetStatus("Resync could not reach the main menu. Rejoin the host from the Steam lobby.");
+        }
+        else if (!SkirmishSync.IsActive && IsMenu() && SkirmishSync.StockMenuReady())
+        {
+            guestReloading = false;
+            wantsRejoin = true;
+            nextRejoinRequest = 0;
+        }
+    }
+
     private void LateUpdate()
     {
         SkirmishWorld.PruneGuestStock();
-        SkirmishWorld.Present();
-        SkirmishWorld.PresentRallyMarkers();
-        SkirmishWorld.PresentWorkerAssignments();
+        SkirmishSync.ApplySnapshotTransfer();
+        if (!SkirmishSync.WaitingForSnapshotRows)
+        {
+            SkirmishWorld.Present();
+            SkirmishWorld.PresentRallyMarkers();
+            SkirmishWorld.PresentWorkerAssignments();
+        }
         SkirmishOrders.PresentGuestRebuild();
         SkirmishPauseHud.Present();
         SkirmishWorld.SamplePerformance();
@@ -350,6 +399,7 @@ public sealed partial class SteamLobby : MonoBehaviour
                 {
                     compatible = true;
                     SetStatus("Peer handshake verified");
+                    StartCrashRecovery();
                 }
                 else if (compatible && isHost && value == "rejoin-request")
                     SkirmishSync.RequestReconnect();
@@ -375,12 +425,41 @@ public sealed partial class SteamLobby : MonoBehaviour
     [HideFromIl2Cpp]
     internal bool Send(string message, bool reliable = true)
     {
+        if (snapshotCapture != null)
+        {
+            if (!reliable)
+                return true;
+            // Leave room for the snapshot row number and pass number.
+            if (message.Length > ControlPacketLimit || snapshotCapture.Count >= SkirmishSync.SnapshotRowLimit
+                || !message.StartsWith("match ", StringComparison.Ordinal))
+            {
+                snapshotCaptureFailed = true;
+                return false;
+            }
+            snapshotCapture.Add(message);
+            return true;
+        }
         var bytes = Encoding.ASCII.GetBytes(message);
         System.Diagnostics.Debug.Assert(bytes.Length <= 512);
         var sent = bytes.Length <= 512 && SendPacket(bytes, bytes.Length, reliable ? Channel : MotionChannel, message);
         if (reliable && !sent)
             ++ReliableSendFailures;
         return sent;
+    }
+
+    [HideFromIl2Cpp]
+    internal bool CaptureSnapshot(List<string> packets, Func<bool> capture)
+    {
+        snapshotCapture = packets;
+        snapshotCaptureFailed = false;
+        try
+        {
+            return capture() && !snapshotCaptureFailed;
+        }
+        finally
+        {
+            snapshotCapture = null;
+        }
     }
 
     [HideFromIl2Cpp]
@@ -400,13 +479,13 @@ public sealed partial class SteamLobby : MonoBehaviour
             var flags = channel switch
             {
                 MotionChannel => Constants.k_nSteamNetworkingSend_UnreliableNoDelay,
-                FogChannel or DiagnosticsChannel => Constants.k_nSteamNetworkingSend_ReliableNoNagle,
+                FogChannel or DiagnosticsChannel or CrashDiagnosticsChannel => Constants.k_nSteamNetworkingSend_ReliableNoNagle,
                 _ => Constants.k_nSteamNetworkingSend_Reliable
             };
-            if (channel != DiagnosticsChannel)
+            if (channel is not (DiagnosticsChannel or CrashDiagnosticsChannel))
                 flags |= Constants.k_nSteamNetworkingSend_AutoRestartBrokenSession;
             var result = SteamNetworkingMessages.SendMessageToUser(ref identity, pinned.AddrOfPinnedObject(), (uint)length, flags, channel);
-            if (channel is not (MotionChannel or DiagnosticsChannel)
+            if (channel is not (MotionChannel or DiagnosticsChannel or CrashDiagnosticsChannel)
                 && result != EResult.k_EResultOK && Time.realtimeSinceStartup >= nextSendWarning)
             {
                 nextSendWarning = Time.realtimeSinceStartup + 3f;
@@ -426,6 +505,8 @@ public sealed partial class SteamLobby : MonoBehaviour
     private void ClosePeer()
     {
         CancelGuestDiagnostics();
+        ClearCrashRecovery();
+        guestReloadRequested = guestReloading = false;
         expectedDiagnosticMatch = null;
         finishedDiagnosticMatch = null;
         if (peer.m_SteamID != 0)

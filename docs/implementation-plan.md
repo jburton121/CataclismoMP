@@ -251,3 +251,11 @@ Relaunch both clients on protocol 37 and start a private stock Skirmish. While a
 ### Step 10 load a host Skirmish save
 
 Relaunch on protocol 38, verify the private party connection, and leave the guest at the main menu. On the host, load an existing built-in Skirmish save using the stock menu. Check that the guest joins automatically after the host finishes loading. Compare moved units, removed or rotated stock structures, added buildings, resources, research, wave progress, and explored fog. Then issue a new guest order and verify it runs once. Repeat with the guest leaving the party during the load and rejoining from a fresh invite. [Save continuation evidence](investigation.md#co-op-skirmish-save-continuation)
+
+### Protocol 41 guest resync, unit placement, and wall toughness
+
+Use protocol 41 on both PCs. Move two units of the same type apart on the host before the guest joins or rejoins. Compare their identity, position, facing, and selection hit boxes when **Shared Skirmish ready** appears. Repeat after loading a host save.
+
+Use **Resync Match** on the guest during a wave. While the guest reloads, move a unit, advance research, and remove a structure on the host. Check that the host keeps playing, the removed structure stays gone on the guest, and the guest can send one new order after resync. Compare resources, research, queues, rally flags, objectives, wave state, and explored fog.
+
+Build a wall from the guest, add and remove neighboring pieces that change its toughness, and let enemies damage a section. Compare stock models, toughness, current HP, and maximum HP on both screens after each change and after resync. With `TraceGameplay` on, compare the matching entity IDs and snapshot stamps in both logs. [Investigation notes](investigation.md#guest-resync-unit-poses-and-wall-toughness)
